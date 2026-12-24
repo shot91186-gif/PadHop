@@ -1,0 +1,75 @@
+namespace PadHop
+{
+    /// <summary>
+    /// 윈도우 키 → 아이패드가 아는 키(HID). 자판의 자리(스캔코드)로 바꾸므로 자판 배열이 달라도 맞는다.
+    /// 반환값: 0x00~0xFF 일반 키(0xE0~0xE7은 보조 키), 0x10000 이상은 미디어 키, -1은 보내지 않음.
+    /// </summary>
+    internal static class KeyMap
+    {
+        public const int Media = 0x10000, Lang = 0x20000;
+        public const byte LCtrl = 1, LShift = 2, LAlt = 4, LGui = 8, RCtrl = 16, RShift = 32, RAlt = 64, RGui = 128;
+
+        // 스캔코드 0x00~0x58
+        private static readonly byte[] Plain =
+        {
+            0x00,0x29,0x1E,0x1F,0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x2D,0x2E,0x2A,0x2B, // 00 - Esc 1~0 - = BS Tab
+            0x14,0x1A,0x08,0x15,0x17,0x1C,0x18,0x0C,0x12,0x13,0x2F,0x30,0x28,0xE0,0x04,0x16, // 10 Q~P [ ] Enter Ctrl A S
+            0x07,0x09,0x0A,0x0B,0x0D,0x0E,0x0F,0x33,0x34,0x35,0xE1,0x31,0x1D,0x1B,0x06,0x19, // 20 D~L ; ' ` Shift \ Z X C V
+            0x05,0x11,0x10,0x36,0x37,0x38,0xE5,0x55,0xE2,0x2C,0x39,0x3A,0x3B,0x3C,0x3D,0x3E, // 30 B N M , . / RShift * Alt Space Caps F1~F5
+            0x3F,0x40,0x41,0x42,0x43,0x53,0x47,0x5F,0x60,0x61,0x56,0x5C,0x5D,0x5E,0x57,0x59, // 40 F6~F10 Num Scroll 7 8 9 - 4 5 6 + 1
+            0x5A,0x5B,0x62,0x63,0x46,0x00,0x64,0x44,0x45                                     // 50 2 3 0 . SysRq - ISO F11 F12
+        };
+
+        public static int Map(int vk, int scan, bool extended)
+        {
+            switch (vk)
+            {
+                case 0x15: return Lang;          // 한/영
+                case 0x19: return 0x91;          // 한자
+                case 0x13: return 0x48;          // Pause
+                case 0x90: return -1;            // NumLock: 아이패드에는 없다
+                case 0x5B: return 0xE3;
+                case 0x5C: return 0xE7;
+                case 0x5D: return 0x65;
+                case 0x2C: return 0x46;
+                case 0xA0: return 0xE1;
+                case 0xA1: return 0xE5;
+                case 0xAD: return Media | 0xE2;
+                case 0xAE: return Media | 0xEA;
+                case 0xAF: return Media | 0xE9;
+                case 0xB0: return Media | 0xB5;
+                case 0xB1: return Media | 0xB6;
+                case 0xB2: return Media | 0xB7;
+                case 0xB3: return Media | 0xCD;
+                case 0xAA: return Media | 0x221; // 검색
+                case 0xAC: return Media | 0x223; // 홈
+                // 방향·편집 키. NumLock을 끈 숫자판도 여기로 온다.
+                case 0x21: return 0x4B;
+                case 0x22: return 0x4E;
+                case 0x23: return 0x4D;
+                case 0x24: return 0x4A;
+                case 0x25: return 0x50;
+                case 0x26: return 0x52;
+                case 0x27: return 0x4F;
+                case 0x28: return 0x51;
+                case 0x2D: return 0x49;
+                case 0x2E: return 0x4C;
+            }
+            if (extended)
+                switch (scan)
+                {
+                    case 0x1C: return 0x58;
+                    case 0x1D: return 0xE4;
+                    case 0x35: return 0x54;
+                    case 0x38: return 0xE6;
+                    default: return -1;
+                }
+            if (scan > 0 && scan < Plain.Length && Plain[scan] != 0) return Plain[scan];
+            // 매크로 프로그램처럼 스캔코드 없이 보낸 글자·숫자
+            if (vk >= 0x41 && vk <= 0x5A) return 0x04 + vk - 0x41;
+            if (vk >= 0x31 && vk <= 0x39) return 0x1E + vk - 0x31;
+            switch (vk) { case 0x30: return 0x27; case 0x0D: return 0x28; case 0x1B: return 0x29; case 0x08: return 0x2A; case 0x09: return 0x2B; case 0x20: return 0x2C; }
+            return -1;
+        }
+    }
+}
