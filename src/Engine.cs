@@ -275,10 +275,16 @@ namespace PadHop
             }));
         }
 
-        private void SendPlace()
+        private POINT PadPlace()
         {
             var size = _cfg.Screen;
-            _send.MoveTo((int)Math.Round(_x / (size.Width - 1) * 32767), (int)Math.Round(_y / (size.Height - 1) * 32767));
+            return new POINT { x = (int)Math.Round(_x / (size.Width - 1) * 32767), y = (int)Math.Round(_y / (size.Height - 1) * 32767) };
+        }
+
+        private void SendPlace()
+        {
+            var at = PadPlace();
+            _send.MoveTo(at.x, at.y);
         }
 
         private IntPtr MouseHook(int code, IntPtr wParam, IntPtr lParam)
@@ -443,7 +449,8 @@ namespace PadHop
             byte bit = (byte)(1 << i);
             _buttons = down ? (byte)(_buttons | bit) : (byte)(_buttons & ~bit);
             _remX = _remY = 0;
-            _send.Buttons(_buttons);
+            if (_cfg.Pointer == Pointer.Absolute) { var at = PadPlace(); _send.Buttons(_buttons, at.x, at.y); }
+            else _send.Buttons(_buttons);
             return true;
         }
 

@@ -13,10 +13,10 @@ namespace PadHop
     internal sealed class Sender : IDisposable
     {
         private enum Kind { Absolute, Relative, Packet }
-        private sealed class Item { public Kind Kind; public Report Report; public byte[] Data = new byte[0]; public int X, Y; public byte Buttons; }
+        private sealed class Item { public Kind Kind; public Report Report; public byte[] Data = new byte[0]; public int X, Y; public byte Buttons; public bool Click; }
 
-        /// <summary>누르자마자 떼면 아이패드가 클릭으로 치지 않을 수 있어 이만큼은 눌러 둔다.</summary>
-        private const int MinClickMs = 60;
+        /// <summary>누르자마자 떼면 아이패드가 클릭으로 치지 않아 이만큼은 눌러 둔다(oneCursor가 아이폰에서 확인한 값).</summary>
+        private const int MinClickMs = 80;
         private const int MaxQueue = 400;
 
         private readonly Peripheral _link;
@@ -26,7 +26,9 @@ namespace PadHop
         private readonly IntPtr _timer;
         private volatile bool _closing;
         private long _lastMove, _lastPress;
-        private byte _sentButtons;
+        private byte _sentButtons, _absButtons;
+        private int _absX, _absY;
+        private bool _dragged;
 
         /// <summary>보내기가 연달아 실패할 때 한 번 부른다(보내기 스레드).</summary>
         public event Action? Stuck;
@@ -42,7 +44,8 @@ namespace PadHop
         /// <summary>0~32767 자리로 옮긴다.</summary>
         public void MoveTo(int x, int y) => Add(new Item { Kind = Kind.Absolute, X = x, Y = y });
         public void MoveBy(int dx, int dy, byte buttons) => Add(new Item { Kind = Kind.Relative, X = dx, Y = dy, Buttons = buttons });
-        public void Buttons(byte buttons) => Add(new Item { Kind = Kind.Packet, Report = Report.Mouse, Data = Mouse(buttons, 0, 0, 0), Buttons = buttons });
+        /// <summary>절대 위치로 움직이는 중이면 지금 자리(0~32767)를 함께 준다. 상대 이동이면 생략한다.</summary>
+        public void Buttons(byte buttons, int x = -1, int y = -1) => Add(new Item { Kind = Kind.Packet, Report = Report.Mouse, Data = Mouse(buttons, 0, 0, 0), Buttons = buttons, X = x, Y = y, Click = true });
         public void Wheel(byte buttons, int notches) => Add(new Item { Kind = Kind.Packet, Report = Report.Mouse, Data = Mouse(buttons, 0, 0, notches), Buttons = buttons });
         public void Consumer(int usage) => Add(new Item { Kind = Kind.Packet, Report = Report.Consumer, Data = new[] { (byte)usage, (byte)(usage >> 8) } });
 
@@ -103,8 +106,13 @@ namespace PadHop
                     {
                         // 이동은 무선이 실어 나르는 간격에 맞춘다. 더 자주 보내면 밀려서 오히려 늦어진다.
                         // 뒤에 키나 클릭이 기다리면 바로 보낸다.
-                        if (first.Value.Kind != Kind.Packet && first.Next == null)
-                            wait = (int)(_lastMove + Math.Max(8, Math.Min(50, _link.IntervalMs == 0 ? 12 : _link.IntervalMs)) - Now);
+                        if (first.Value.Kind != Kind.Packet)
+                        {
+                            long now = Now, due = _lastMove + Gap(first.Value.Kind);
+                            if (first.Next == null) wait = (int)(due - now);
+                            // 고른 박자로 보낸다. 간격이 들쭉날쭉하면 커서 속도도 들쭉날쭉해 보인다.
+                            if (wait <= 0) _lastMove = now >= due && now - due < 8 ? due : now;
+                        }
                         if (wait <= 0) { item = first.Value; _queue.RemoveFirst(); }
                     }
                 }
@@ -125,16 +133,32 @@ namespace PadHop
             }
         }
 
+        /// <summary>
+        /// 상대 이동은 아이패드가 들어오는 빈도로 가속을 매기므로, 매끄럽다고 확인된 30ms보다 자주 보내지 않는다(oneCursor 아이폰 비교).
+        /// 절대 위치는 가속이 없어 무선 간격대로 보낸다.
+        /// </summary>
+        private int Gap(Kind kind)
+        {
+            int link = Math.Max(8, Math.Min(50, _link.IntervalMs == 0 ? 12 : _link.IntervalMs));
+            return kind == Kind.Relative ? Math.Max(30, link) : link;
+        }
+
+        private bool SendAbsolute(byte buttons, int x, int y)
+        {
+            _absX = x;
+            _absY = y;
+            _absButtons = buttons;
+            return _link.Send(Report.Absolute, new[] { buttons, (byte)x, (byte)(x >> 8), (byte)y, (byte)(y >> 8) });
+        }
+
         private bool SendItem(Item item)
         {
             if (item.Kind == Kind.Absolute)
-            {
-                _lastMove = Now;
-                return _link.Send(Report.Absolute, new[] { (byte)0, (byte)item.X, (byte)(item.X >> 8), (byte)item.Y, (byte)(item.Y >> 8) });
-            }
+                return SendAbsolute(_absButtons, item.X, item.Y);
             if (item.Kind == Kind.Relative)
             {
                 int max = _link.Basic ? 32767 : 127;
+                if (_absButtons != 0) _dragged = true;
                 while (item.X != 0 || item.Y != 0)
                 {
                     // 한 번에 못 싣는 큰 움직임은 방향을 지키며 나눠 보낸다.
@@ -142,7 +166,6 @@ namespace PadHop
                     int dx = item.X / steps, dy = item.Y / steps;
                     item.X -= dx;
                     item.Y -= dy;
-                    _lastMove = Now;
                     if (!_link.Send(Report.Mouse, Mouse(item.Buttons, dx, dy, 0))) return false;
                 }
                 return true;
@@ -156,8 +179,25 @@ namespace PadHop
                     if (left > 0) Pause(left, false);
                 }
                 _sentButtons = item.Buttons;
+                if (item.Click) return SendClick(item);
             }
             return _link.Send(item.Report, item.Data) || (item.Report == Report.Consumer && _link.Basic);
+        }
+
+        /// <summary>
+        /// 아이패드는 '단추를 실은 절대 위치 → 단추만 실은 상대 마우스' 짝으로 보내야 클릭으로 받는다(oneCursor가 아이폰에서 확인).
+        /// 끌고 난 뒤에는 상대 마우스를 먼저 떼어, 놓는 자리가 절대 위치 쪽으로 튀지 않게 한다.
+        /// </summary>
+        private bool SendClick(Item item)
+        {
+            int x = item.X >= 0 ? item.X : _absX, y = item.X >= 0 ? item.Y : _absY;
+            bool pair = !_link.Basic && item.Buttons != _absButtons && (item.X >= 0 || _absButtons != 0);
+            bool after = pair && _dragged;
+            if (item.Buttons == 0) _dragged = false;
+            if (pair && !after) SendAbsolute(item.Buttons, x, y);
+            bool ok = _link.Send(Report.Mouse, item.Data);
+            if (after) SendAbsolute(item.Buttons, x, y);
+            return ok;
         }
 
         /// <summary>윈도우 기본 대기는 최대 15ms까지 늦어진다. 고해상도 타이머로 제때 깬다.</summary>
